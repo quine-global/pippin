@@ -199,6 +199,10 @@ impl ControlReader {
             l.backing.1,
             l.displays.len()
         );
+        for d in &l.displays {
+            tracing::info!("  display {}: {}x{} at ({}, {})", d.id, d.w, d.h, d.x, d.y);
+        }
+        *self.shared.displays.lock() = l.displays.clone();
         // Re-arm the cursor sender at every layout transition.
         self.control.send(&messages::fbu_request(false, 0, 0, 0xffff, 0xffff));
         if l.backing.0 == 0 || l.backing.1 == 0 {
