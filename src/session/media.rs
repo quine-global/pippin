@@ -1273,6 +1273,19 @@ impl FeedbackSender {
         } else if let Some(t) = self.concealing_since.take() {
             tracing::debug!("smear repaired after {} ms (or less)", t.elapsed().as_millis());
         }
+        // Waiting for a keyframe with nothing arriving: the request (or the
+        // keyframe) may have been lost, and a host with an unchanging screen
+        // sends nothing more on its own. Without asking again, the broken
+        // picture would stay up for good, so keep asking while it's broken.
+        if !flowing
+            && self.shared.metrics.awaiting_idr.load(Ordering::Relaxed)
+            && !self.shared.tile_ssrcs.lock().is_empty()
+            && self.last_stall_keyframe.is_none_or(|t| t.elapsed() >= STALL_KEYFRAME_EVERY)
+        {
+            tracing::debug!("no video while waiting for a keyframe; asking again");
+            self.last_stall_keyframe = Some(Instant::now());
+            self.keyframe(None, KeyframeCause::Stall);
+        }
         if !flowing || stalled < STALL_KEYFRAME_MS || self.shared.tile_ssrcs.lock().is_empty() {
             self.stall_reset_done = false;
             return;
