@@ -216,6 +216,11 @@ impl ControlReader {
             self.control.reoffer();
             let _ = self.feedback.send(Feedback::Keyframe(None, KeyframeCause::Reoffer));
         }
-        self.shared.set_canvas(l.backing.0 as u32, l.backing.1 as u32);
+        // With several displays the backing size spans all of them, but the
+        // encoder streams one: its answer's canvas is the picture's size,
+        // and a combined size would never match a decoded picture.
+        if l.displays.len() <= 1 {
+            self.shared.set_canvas(l.backing.0 as u32, l.backing.1 as u32);
+        }
     }
 }
