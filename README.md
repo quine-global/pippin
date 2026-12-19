@@ -89,7 +89,7 @@ brew install ffmpeg pkgconf
 cargo build --release
 ```
 
-On macOS, input capture takes the pointer only: there is no keyboard grab, so system shortcuts such as Cmd+Tab stay with the local Mac. Sound has not been tested there.
+On macOS, input capture takes the pointer only: there is no keyboard grab, so system shortcuts such as Cmd+Tab stay with the local Mac. Sound is decoded by macOS itself (AudioToolbox), so `libfdk-aac` isn't needed there.
 
 ## Authentication
 
