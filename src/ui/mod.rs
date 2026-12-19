@@ -423,6 +423,12 @@ fn held(pressed: &HashMap<KeyCode, u32>, keysym: u32) -> bool {
 
 /// Window attributes carrying the app id (Wayland) and WM_CLASS (X11), so
 /// desktops match windows to `pippin.desktop`.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn app_window_attributes() -> WindowAttributes {
+    Window::default_attributes()
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn app_window_attributes() -> WindowAttributes {
     use winit::platform::{wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11};
     let attrs = Window::default_attributes();

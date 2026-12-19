@@ -10,7 +10,9 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::io::{Cursor, Read};
+use std::io::Cursor;
+#[cfg(target_os = "linux")]
+use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,6 +26,7 @@ const POLL: Duration = Duration::from_millis(500);
 const MAX_SEND: usize = 8 << 20;
 /// Larger encoded images are not mirrored to the host.
 const MAX_SEND_IMAGE: usize = 32 << 20;
+#[cfg(target_os = "linux")]
 const PNG_MIME: &str = "image/png";
 
 fn normalize(s: &str) -> String {
@@ -104,6 +107,7 @@ fn host_value(content: Content) -> Option<Value> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn is_text_mime(m: &str) -> bool {
     m.starts_with("text/plain") || matches!(m, "UTF8_STRING" | "STRING" | "TEXT")
 }
@@ -128,6 +132,12 @@ impl Local {
             rgba.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
             return Some(Value::Png(png));
         }
+        self.read_wayland()
+    }
+
+    /// Wayland: arboard can't read images there, so ask for PNG directly.
+    #[cfg(target_os = "linux")]
+    fn read_wayland(&mut self) -> Option<Value> {
         use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents, get_mime_types};
         // Cheap: only lists what the owner offers.
         let mimes = get_mime_types(ClipboardType::Regular, Seat::Unspecified).ok()?;
@@ -143,9 +153,15 @@ impl Local {
         Some(Value::Png(png))
     }
 
+    #[cfg(not(target_os = "linux"))]
+    fn read_wayland(&mut self) -> Option<Value> {
+        unreachable!("only Linux has Wayland")
+    }
+
     fn write(&mut self, v: &Value) -> anyhow::Result<()> {
         match v {
             Value::Text(t) => self.clip.set_text(t.clone())?,
+            #[cfg(target_os = "linux")]
             Value::Png(png) if self.wayland => {
                 use wl_clipboard_rs::copy::{MimeType, Options, Source};
                 // Serves the selection from a background thread until replaced.
@@ -177,7 +193,7 @@ pub(crate) fn run(shared: Arc<Shared>, control: Arc<Control>, remote: Receiver<C
             return;
         }
     };
-    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let wayland = cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some();
     let mut local = Local { clip, wayland };
     let mut mirror = Mirror::default();
     // Whatever is on the local clipboard at connect time is not pushed to

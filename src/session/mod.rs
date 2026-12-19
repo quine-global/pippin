@@ -602,7 +602,26 @@ fn run(cfg: Config, display: DisplayRequest, shared: Arc<Shared>, threads: &Mute
     // We write to the host every tick (cursor poll), so a host that went to
     // sleep or a vanished network shows up as unacknowledged data; give up
     // after this long instead of the kernel's ~15 minutes of retransmits.
+    #[cfg(target_os = "linux")]
     let _ = socket2::SockRef::from(&neg.stream).set_tcp_user_timeout(Some(CONTROL_ACK_TIMEOUT));
+    #[cfg(target_os = "macos")]
+    {
+        // macOS's equivalent: drop after retransmitting for this many seconds.
+        use std::os::fd::AsRawFd;
+        /// <netinet/tcp.h>; the libc crate doesn't have it.
+        const TCP_RXT_CONNDROPTIME: libc::c_int = 0x80;
+        let secs = CONTROL_ACK_TIMEOUT.as_secs().max(1) as libc::c_int;
+        // SAFETY: a valid socket and an int-sized option value.
+        unsafe {
+            libc::setsockopt(
+                neg.stream.as_raw_fd(),
+                libc::IPPROTO_TCP,
+                TCP_RXT_CONNDROPTIME,
+                (&secs as *const libc::c_int).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
+    }
     let mut reader = neg.stream.try_clone()?;
     reader.set_read_timeout(None)?;
     let control = Arc::new(Control {

@@ -13,7 +13,7 @@ categories = ["network-programming", "multimedia::video"]
 [dependencies]
 aes = "0.8"
 anyhow = "1.0.104"
-arboard = { version = "3.6.1", features = ["wayland-data-control"] }
+arboard = "3.6.1"
 image = { version = "0.25", default-features = false, features = ["png", "tiff"] }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 cbc = "0.1"
@@ -40,19 +40,26 @@ thiserror = "2.0.21"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1.28.0", features = ["v4"] }
+wgpu = "30.0.1"
+winit = "0.30"
+cpal = "0.15.3"
+libloading = "0.8.9"
+egui = "0.36"
+egui-wgpu = { version = "0.36", default-features = false }
+egui-winit = { version = "0.36", default-features = false, features = ["clipboard"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.6.1", features = ["wayland-data-control"] }
+egui-winit = { version = "0.36", default-features = false, features = ["clipboard", "wayland", "x11"] }
+keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
 wl-clipboard-rs = "0.9.4"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
-wgpu = "30.0.1"
-winit = "0.30"
 x11-dl = "2.21"
-cpal = "0.15.3"
-libloading = "0.8.9"
-keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
-egui = "0.36"
-egui-wgpu = { version = "0.36", default-features = false }
-egui-winit = { version = "0.36", default-features = false, features = ["clipboard", "wayland", "x11"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
 
 [build-dependencies]
 bindgen = "0.73.2"

@@ -101,11 +101,14 @@ impl Picture {
 /// Which decoder to use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
 pub enum DecoderKind {
-    /// CUDA, then VAAPI, then software.
+    /// CUDA, then VAAPI, then software; VideoToolbox, then software on
+    /// macOS.
     #[default]
     Auto,
     Cuda,
     Vaapi,
+    #[value(name = "videotoolbox")]
+    VideoToolbox,
     Software,
 }
 
@@ -126,7 +129,9 @@ impl DecoderOptions {
     /// Backends to try, in order. Software is always last.
     pub fn candidates(&self) -> &'static [Backend] {
         match self.kind {
+            DecoderKind::Auto if cfg!(target_os = "macos") => &[Backend::VideoToolbox, Backend::Software],
             DecoderKind::Auto => &[Backend::Cuda, Backend::Vaapi, Backend::Software],
+            DecoderKind::VideoToolbox => &[Backend::VideoToolbox, Backend::Software],
             DecoderKind::Cuda => &[Backend::Cuda, Backend::Software],
             DecoderKind::Vaapi => &[Backend::Vaapi, Backend::Software],
             DecoderKind::Software => &[Backend::Software],
@@ -138,6 +143,7 @@ impl DecoderOptions {
 pub enum Backend {
     Cuda,
     Vaapi,
+    VideoToolbox,
     Software,
 }
 
@@ -150,6 +156,7 @@ impl Backend {
         match self {
             Backend::Cuda => "cuda",
             Backend::Vaapi => "vaapi",
+            Backend::VideoToolbox => "videotoolbox",
             Backend::Software => "software",
         }
     }
@@ -307,6 +314,9 @@ impl Decoder {
                     let dev = opts.vaapi_device.as_deref().map(CString::new).transpose()?;
                     Some((ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI, PixFmt::AV_PIX_FMT_VAAPI, dev))
                 }
+                Backend::VideoToolbox => {
+                    Some((ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX, PixFmt::AV_PIX_FMT_VIDEOTOOLBOX, None))
+                }
                 Backend::Software => None,
             };
             if let Some((ty, fmt, name)) = hw {
@@ -322,10 +332,10 @@ impl Decoder {
                     bail!("{backend:?} device: {}", av_err(r));
                 }
                 (*ctx).hw_device_ctx = dev;
-                (*ctx).get_format = Some(if fmt == PixFmt::AV_PIX_FMT_CUDA {
-                    pick_format::<{ PixFmt::AV_PIX_FMT_CUDA }>
-                } else {
-                    pick_format::<{ PixFmt::AV_PIX_FMT_VAAPI }>
+                (*ctx).get_format = Some(match fmt {
+                    PixFmt::AV_PIX_FMT_CUDA => pick_format::<{ PixFmt::AV_PIX_FMT_CUDA }>,
+                    PixFmt::AV_PIX_FMT_VIDEOTOOLBOX => pick_format::<{ PixFmt::AV_PIX_FMT_VIDEOTOOLBOX }>,
+                    _ => pick_format::<{ PixFmt::AV_PIX_FMT_VAAPI }>,
                 });
                 dec.hw_fmt = Some(fmt);
             } else {

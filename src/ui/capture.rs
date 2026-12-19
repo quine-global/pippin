@@ -171,6 +171,7 @@ impl Capture {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn x11_handles(window: &Window) -> Option<(*mut x11_dl::xlib::Display, x11_dl::xlib::Window)> {
     match (window.display_handle().ok()?.as_raw(), window.window_handle().ok()?.as_raw()) {
         (RawDisplayHandle::Xlib(d), RawWindowHandle::Xlib(w)) => Some((d.display?.as_ptr().cast(), w.window)),
@@ -178,6 +179,53 @@ fn x11_handles(window: &Window) -> Option<(*mut x11_dl::xlib::Display, x11_dl::x
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn x11_handles(_window: &Window) -> Option<(*mut std::ffi::c_void, u64)> {
+    None
+}
+
+/// No X11 or Wayland outside Linux: stand-ins that never capture the
+/// keyboard, so only the mouse is captured there.
+#[cfg(not(target_os = "linux"))]
+mod x11 {
+    use std::ffi::c_void;
+
+    pub struct Grab;
+
+    impl Grab {
+        pub unsafe fn new(_display: *mut c_void, _window: u64) -> Option<Self> {
+            None
+        }
+    }
+
+    pub unsafe fn focused(_display: *mut c_void, _window: u64) -> bool {
+        false
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod wayland {
+    use std::ffi::c_void;
+
+    pub struct Inhibitor;
+
+    impl Inhibitor {
+        pub unsafe fn new(_display: *mut c_void) -> Option<Self> {
+            None
+        }
+        pub unsafe fn request(&mut self, _surface: *mut c_void) {}
+        pub fn sync(&mut self) {}
+        pub fn release(&mut self) {}
+        pub fn requested(&self) -> bool {
+            false
+        }
+        pub fn active(&mut self) -> bool {
+            false
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 mod x11 {
     use x11_dl::xlib;
 
@@ -227,6 +275,7 @@ mod x11 {
     }
 }
 
+#[cfg(target_os = "linux")]
 mod wayland {
     use std::ffi::c_void;
 
@@ -360,7 +409,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))] // X11 tests: Xvfb, xdotool, with_x11
 mod display_tests {
     use super::*;
     use std::process::Command;

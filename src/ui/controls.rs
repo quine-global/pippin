@@ -599,7 +599,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))] // X11 tests: Xvfb, xdotool, with_x11
 mod display_tests {
     use super::*;
     use crate::ui::render::Renderer;
