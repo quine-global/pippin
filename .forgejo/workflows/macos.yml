@@ -1,0 +1,195 @@
+name: macOS Release
+
+# Builds Pippin.app for Apple silicon on the Mac runner, against a minimal
+# static FFmpeg (the HEVC decoder and VideoToolbox, LGPL), so the app needs
+# nothing from Homebrew. On `v*` tags the same job publishes the Forgejo
+# release and updates the cask in quine-global/homebrew-tap, as Quple's
+# desktop workflow does.
+#
+# Releasing (tags follow quine-manifest's README, "Releasing forks"):
+#   git tag -a v0.2.0-q-canary.1 -m "What's in it" && git push quine v0.2.0-q-canary.1
+#
+# The app is only ad-hoc signed (no Apple certificate); the cask strips the
+# quarantine flag so Gatekeeper opens it. Having .forgejo/workflows, the
+# forge ignores upstream's .github/workflows.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FFMPEG_VERSION: "9.1"
+  FFMPEG_SHA256: "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433" # matches Homebrew's ffmpeg formula
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+
+      - name: Cache FFmpeg
+        id: ffmpeg-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ffmpeg
+          key: ffmpeg-${{ env.FFMPEG_VERSION }}-hevc-videotoolbox-arm64-1
+
+      # Only what pippin uses: libavcodec's HEVC decoder with VideoToolbox,
+      # and libavutil. --disable-autodetect keeps out anything the runner
+      # happens to have installed (and GPL parts, which need --enable-gpl).
+      - name: Build FFmpeg
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$RUNNER_TEMP/ffmpeg-src"
+          rm -rf "$SRC" && mkdir -p "$SRC"
+          curl -fsSL "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" -o "$SRC.tar.xz"
+          echo "$FFMPEG_SHA256  $SRC.tar.xz" | shasum -a 256 -c -
+          tar -xJf "$SRC.tar.xz" -C "$SRC" --strip-components 1
+          cd "$SRC"
+          ./configure --prefix="$RUNNER_TEMP/ffmpeg" \
+            --enable-static --disable-shared --disable-programs --disable-doc \
+            --disable-autodetect --disable-everything --disable-network \
+            --disable-avdevice --disable-avformat --disable-avfilter \
+            --disable-swscale --disable-swresample \
+            --enable-videotoolbox --enable-decoder=hevc --enable-hwaccel=hevc_videotoolbox \
+            --arch=arm64 --cc=clang
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+
+      - name: Build
+        shell: bash
+        env:
+          FFMPEG_DIR: ${{ runner.temp }}/ffmpeg
+        run: |
+          set -euo pipefail
+          cargo build --release --locked
+          # Nothing from Homebrew: only system libraries and frameworks.
+          ! otool -L target/release/pippin | grep -E '/opt/homebrew|/usr/local'
+
+      - name: Bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          [[ "$GITHUB_REF" == refs/tags/v* ]] && VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          packaging/macos/make-app.sh target/release/pippin "$VERSION" "$GITHUB_RUN_NUMBER" dist
+          ditto -c -k --keepParent dist/Pippin.app dist/Pippin-aarch64-apple-darwin.app.zip
+          rm -rf dist/Pippin.app
+          ls -la dist
+
+      - name: Upload artifacts
+        uses: https://code.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: pippin-macos
+          path: dist/*
+          retention-days: 7
+
+      # Here on the Mac rather than in a Linux job, like Quple's: it runs in
+      # the runner's own account (host mode), so everything it writes stays
+      # in the job's directory or $RUNNER_TEMP.
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          API="$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY"
+          NOTES=$(curl -fsS "$API/tags/$GITHUB_REF_NAME" -H "Authorization: token $TOKEN" | jq -r '.message // ""')
+          PRERELEASE=false
+          [[ "$GITHUB_REF_NAME" == *canary* ]] && PRERELEASE=true
+          RELEASE=$(curl -sS "$API/releases/tags/$GITHUB_REF_NAME" -H "Authorization: token $TOKEN")
+          RELEASE_ID=$(jq -r '.id // empty' <<<"$RELEASE")
+          if [[ -z "$RELEASE_ID" ]]; then
+            RELEASE=$(jq -n --arg tag "$GITHUB_REF_NAME" --arg name "${GITHUB_REF_NAME#v}" --arg body "$NOTES" \
+                --argjson pre "$PRERELEASE" '{tag_name: $tag, name: $name, body: $body, draft: false, prerelease: $pre}' \
+              | curl -fsS -X POST "$API/releases" -H "Authorization: token $TOKEN" \
+                -H "Content-Type: application/json" --data-binary @-)
+            RELEASE_ID=$(jq -r '.id' <<<"$RELEASE")
+          fi
+          for f in dist/*; do
+            NAME=$(basename "$f")
+            for id in $(jq -r --arg n "$NAME" '.assets[]? | select(.name == $n) | .id' <<<"$RELEASE"); do
+              curl -fsS -X DELETE "$API/releases/$RELEASE_ID/assets/$id" -H "Authorization: token $TOKEN"
+            done
+            curl -fsS -o /dev/null -X POST "$API/releases/$RELEASE_ID/assets?name=$NAME" \
+              -H "Authorization: token $TOKEN" -H "Content-Type: application/octet-stream" --data-binary @"$f"
+            echo "uploaded $NAME"
+          done
+
+      # git.quineglobal.com (rgit) serves public repos' release files at the
+      # forge's own paths; the forge itself is tailnet-only.
+      - name: Write cask
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          DOWNLOAD_URL: https://git.quineglobal.com
+        run: |
+          set -euo pipefail
+          SHA=$(shasum -a 256 dist/Pippin-aarch64-apple-darwin.app.zip | cut -d' ' -f1)
+          mkdir -p tap/Casks
+          cat > tap/Casks/pippin.rb <<CASK
+          cask "pippin" do
+            version "${GITHUB_REF_NAME#v}"
+            sha256 "$SHA"
+
+            url "$DOWNLOAD_URL/$GITHUB_REPOSITORY/releases/download/v#{version}/Pippin-aarch64-apple-darwin.app.zip"
+            name "Pippin"
+            desc "Client for macOS High Performance Screen Sharing"
+            homepage "$DOWNLOAD_URL/$GITHUB_REPOSITORY"
+
+            depends_on arch: :arm64
+            depends_on macos: ">= :ventura"
+
+            app "Pippin.app"
+            binary "#{appdir}/Pippin.app/Contents/MacOS/pippin"
+
+            postflight_steps do
+              run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/Pippin.app"]
+            end
+
+            zap trash: "~/.local/state/pippin"
+          end
+          CASK
+          cat tap/Casks/pippin.rb
+
+      - name: Push to tap
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          SSH_KEY: ${{ secrets.HOMEBREW_TAP_SSH_KEY }}
+          TAP_REPO: ssh://git@forge.in.quineglobal.com:2200/quine-global/homebrew-tap.git
+        run: |
+          set -euo pipefail
+          if [[ -z "$SSH_KEY" ]]; then
+            echo "::error::HOMEBREW_TAP_SSH_KEY secret is not set (this repo's Settings > Actions > Secrets; its public key needs write access on the tap)"
+            exit 1
+          fi
+          KEY_FILE="$RUNNER_TEMP/tap_key"
+          KNOWN_HOSTS="$RUNNER_TEMP/tap_known_hosts"
+          trap 'rm -f "$KEY_FILE" "$KNOWN_HOSTS"' EXIT
+          (umask 077; printf '%s\n' "$SSH_KEY" > "$KEY_FILE")
+          echo "[forge.in.quineglobal.com]:2200 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHECXyh0SwRlXikgu919nC9OTmAU7AEcrlbJ/J/H9DTU" > "$KNOWN_HOSTS"
+          export GIT_SSH_COMMAND="ssh -i $KEY_FILE -o IdentitiesOnly=yes -o UserKnownHostsFile=$KNOWN_HOSTS -o StrictHostKeyChecking=yes"
+          rm -rf repo
+          git clone -q "$TAP_REPO" repo
+          mkdir -p repo/Casks
+          cp tap/Casks/pippin.rb repo/Casks/
+          cd repo
+          git config user.name "Pippin release"
+          git config user.email "noreply@forge.in.quineglobal.com"
+          git add Casks/pippin.rb
+          git diff --cached --quiet && { echo "Cask unchanged"; exit 0; }
+          git commit -q -m "pippin ${GITHUB_REF_NAME#v}"
+          git push -q
