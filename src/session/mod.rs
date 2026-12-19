@@ -225,6 +225,8 @@ pub struct Shared {
     /// Tile count from the latest media answer.
     tiles: AtomicU32,
     last_video_packet: AtomicU64,
+    /// The host sends audio, silent or not, all through a session.
+    last_audio_packet: AtomicU64,
     last_frame: AtomicU64,
     /// When the media session was last re-offered (resize).
     renegotiated: AtomicU64,
@@ -311,6 +313,7 @@ impl Session {
             frames: Arc::new(FrameStore::default()),
             tiles: AtomicU32::new(crate::proto::offers::TILES_PER_FRAME as u32),
             last_video_packet: AtomicU64::new(0),
+            last_audio_packet: AtomicU64::new(0),
             last_frame: AtomicU64::new(0),
             renegotiated: AtomicU64::new(0),
             tile_ssrcs: Mutex::new(Vec::new()),

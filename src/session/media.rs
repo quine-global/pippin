@@ -481,6 +481,7 @@ pub(super) fn ctrl_rx(
                         record_sender_reports(&shared, &data);
                     }
                 } else {
+                    shared.touch(&shared.last_audio_packet);
                     let m = &shared.metrics;
                     m.audio_packets.fetch_add(1, Ordering::Relaxed);
                     m.audio_bytes.fetch_add(n as u64, Ordering::Relaxed);
@@ -1093,6 +1094,8 @@ const STALL_KEYFRAME_MS: u64 = 3000;
 const AWAIT_KEYFRAME_RETRY_MS: u64 = 400;
 const STALL_KEYFRAME_EVERY: Duration = Duration::from_millis(1500);
 const STALL_RESET_MS: u64 = 8000;
+/// Neither audio nor video this long: the host stopped the media session.
+const MEDIA_STOPPED_MS: u64 = 5000;
 
 /// Per-tile packet loss and jitter, logged every STATS_EVERY at debug level
 /// so `-v` shows link quality.
@@ -1241,11 +1244,35 @@ impl FeedbackSender {
         self.ctrl(&report);
 
         self.check_stall(dec);
+        self.check_media_stopped();
 
         // Cursor shapes only arrive in answer to update requests.
         if let Some(c) = self.shared.control.get() {
             c.send(&crate::proto::messages::fbu_request(true, 0, 0, 1, 1));
         }
+    }
+
+    /// The host sends audio all through a session, silent packets when
+    /// nothing plays, so neither audio nor video for a while means it
+    /// stopped the media session, which a keyframe request doesn't restart
+    /// (it did so, unprompted, with the control connection still up).
+    /// Offering the session again does.
+    fn check_media_stopped(&mut self) {
+        let sh = &self.shared;
+        if sh.last_audio_packet.load(Ordering::Relaxed) == 0 {
+            return; // No audio yet, so its absence says nothing.
+        }
+        if sh.since_ms(&sh.last_audio_packet) < MEDIA_STOPPED_MS
+            || sh.since_ms(&sh.last_video_packet) < MEDIA_STOPPED_MS
+            || sh.since_ms(&sh.renegotiated) < MEDIA_STOPPED_MS
+        {
+            return;
+        }
+        let Some(c) = sh.control.get() else { return };
+        tracing::info!("no audio or video for {} s; re-offering media session", MEDIA_STOPPED_MS / 1000);
+        sh.touch(&sh.renegotiated);
+        c.reoffer();
+        self.keyframe(None, KeyframeCause::Reoffer);
     }
 
     /// Packets arriving but no pictures coming out means the decoder is
