@@ -1,0 +1,38 @@
+# libfdk-aac for pippin's Flatpak, as an optional extension: it decodes the
+# Mac's AAC-ELD sound, and pippin dlopens it. Kept out of the app because
+# the FSF considers its licence incompatible with the GPL (pippin is
+# AGPL); installed beside it, it is found on the library path
+# (dev.getpippin.Pippin.yml's add-extensions).
+#
+# Building it needs the app installed (its runtime is the app):
+#   flatpak-builder --repo=repo build-ext dev.getpippin.Pippin.FdkAac.yml
+id: dev.getpippin.Pippin.FdkAac
+runtime: dev.getpippin.Pippin
+runtime-version: stable
+sdk: org.freedesktop.Sdk//26.08
+build-extension: true
+separate-locales: false
+appstream-compose: false
+build-options:
+  prefix: /app/lib/fdk-aac
+
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /lib/cmake
+  - '*.la'
+  - '*.a'
+
+modules:
+  - name: fdk-aac
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_PROGRAMS=OFF
+      - -DCMAKE_INSTALL_LIBDIR=lib
+    sources:
+      - type: archive
+        url: https://github.com/mstorsjo/fdk-aac/archive/refs/tags/v2.0.3.tar.gz
+        sha256: e25671cd96b10bad896aa42ab91a695a9e573395262baed4e4a2ff178d6a3a78
+    post-install:
+      - install -Dm644 NOTICE /app/lib/fdk-aac/share/licenses/fdk-aac/NOTICE

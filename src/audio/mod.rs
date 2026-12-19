@@ -6,6 +6,10 @@
 //! after a few seconds of silence, since the host keeps sending silent
 //! packets whenever nothing is playing.
 
+#[cfg(not(target_os = "macos"))]
+pub mod aac;
+#[cfg(target_os = "macos")]
+#[path = "audiotoolbox.rs"]
 pub mod aac;
 
 use std::collections::VecDeque;

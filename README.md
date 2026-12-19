@@ -18,6 +18,7 @@ Normally reserved for Mac-to-Mac connections, Apple's high-performance mode deli
 
 * **Host (Mac):** Apple Silicon running macOS Sonoma (14.0) or later.
 * **Client (Linux):** X11 or Wayland with a `wgpu`-supported GPU (Vulkan or OpenGL).
+* **Client (macOS, experimental):** See [macOS Client](#macos-client-experimental).
 * **Network:** IPv4 with UDP ports `5900` and `5901` open.
 * **Audio (Optional):** Install `libfdk-aac` (`pacman -S libfdk-aac`, `apt install libfdk-aac2`, or `dnf install fdk-aac`). Without it, `pippin` runs silently.
 
@@ -79,6 +80,17 @@ install -Dm644 assets/pippin.desktop ~/.local/share/applications/pippin.desktop
 install -Dm644 assets/pippin.svg ~/.local/share/icons/hicolor/scalable/apps/pippin.svg
 ```
 
+### macOS Client (Experimental)
+`pippin` also builds on macOS, where it decodes through VideoToolbox. Building needs Rust 1.95 or newer ([rustup](https://rustup.rs)), the Xcode Command Line Tools (for `clang`) and FFmpeg from Homebrew:
+
+```sh
+xcode-select --install
+brew install ffmpeg pkgconf
+cargo build --release
+```
+
+On macOS, input capture takes the pointer only: there is no keyboard grab, so system shortcuts such as Cmd+Tab stay with the local Mac. Sound is decoded by macOS itself (AudioToolbox), so `libfdk-aac` isn't needed there.
+
 ## Authentication
 
 Unless `--dialog` is passed, `pippin` checks for your password in the following order:
@@ -109,7 +121,7 @@ When prompted in a terminal, `pippin` offers to save your password to the deskto
 | `--scale N` | Set display scale. Defaults to `2` on HiDPI screens, `1` otherwise. |
 | `--no-auto-resize` | Keep the Mac's display resolution fixed instead of resizing with the window. |
 | `--render-scale 0.5` | Stream at half resolution. Softens text slightly in exchange for a 75% bandwidth reduction; on a 1× display the Mac's desktop also appears twice as large. |
-| `--decoder <TYPE>` | Choose video decoder: `auto` (default), `cuda`, `vaapi`, or `software`. Use `--vaapi-device` to specify a render node. |
+| `--decoder <TYPE>` | Choose video decoder: `auto` (default), `cuda`, `vaapi`, `videotoolbox` (macOS), or `software`. Use `--vaapi-device` to specify a render node. |
 | `--after-loss idr\|conceal` | On packet loss, freeze until the next keyframe (`idr`, default) or continue with visual artifacts (`conceal`). |
 | `--share-ports` | Allow another `pippin` session, to a different Mac, at the same time. Both sessions need this flag. |
 | `--no-audio` | Mute audio and instruct the Mac not to stream sound. |
@@ -142,7 +154,7 @@ macOS streams exclusively in HEVC 4:4:4, which requires specific hardware suppor
 * **Intel:** Supported on Ice Lake (10th Gen) or newer via VAAPI (verify by checking `vainfo` for `VAProfileHEVCMain444`).
 * **AMD:** Hardware decoding is not supported for HEVC 4:4:4. `pippin` automatically falls back to CPU decoding, which works well at the cost of higher CPU usage.
 
-By default, `pippin` tries `cuda` → `vaapi` → `software`.
+By default, `pippin` tries `cuda` → `vaapi` → `software`, or `videotoolbox` → `software` on macOS.
 
 ### Slow or Lossy Networks
 Apple's protocol does not retransmit dropped video packets—any lost packet stalls the video until a full keyframe arrives. Even 1% packet loss can freeze the display half the time. To smooth out unstable connections:
