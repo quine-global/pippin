@@ -8,6 +8,7 @@
 mod audio;
 mod clipboard;
 mod credentials;
+mod diagnostics;
 mod errors;
 #[cfg(test)]
 mod interop_tests;
@@ -209,18 +210,32 @@ fn main() -> std::process::ExitCode {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
+    let log_file = diagnostics::log_path().map(|p| (diagnostics::create_log(&p), p));
     let default_filter = match cli.verbose {
+        // Nobody can add -v to a launch from Finder.
+        0 if log_file.is_some() => "pippin=debug,wgpu=warn,naga=error",
         0 => "pippin=info,wgpu=error,naga=error",
         1 => "pippin=debug,wgpu=warn",
         _ => "pippin=trace,wgpu=info",
     };
-    tracing_subscriber::fmt()
+    let log = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default_filter)),
         )
-        .with_target(false)
-        .init();
+        .with_target(false);
+    match log_file {
+        Some((Ok(file), path)) => {
+            log.with_ansi(false).with_writer(std::sync::Mutex::new(file)).init();
+            diagnostics::log_panics();
+            diagnostics::watch(Some(path.with_file_name("freeze.txt")));
+        }
+        _ => {
+            log.init();
+            diagnostics::watch(None);
+        }
+    }
+    tracing::debug!("pippin {} (pid {})", env!("CARGO_PKG_VERSION"), std::process::id());
     video::decoder::set_log_level(cli.verbose > 0);
 
     if let Some(s) = cli.scale
@@ -288,6 +303,7 @@ fn dialog_loop(
     cli: &Cli,
     store: &Arc<dyn credentials::Store>,
 ) -> Result<()> {
+    diagnostics::busy("reading the keyring for the dialog");
     let state_file = remember::path();
     let remembered = state_file.as_deref().and_then(remember::load);
     let (host, user) = remember::prefill(cli.host.as_deref(), cli.user.as_deref(), remembered.as_ref());
@@ -318,8 +334,11 @@ fn dialog_loop(
     fields.remember_password = keyring && (cli.save_password || has_saved(&fields.host, &fields.user));
     loop {
         let Some(f) = ui::dialog::run(event_loop, fields.clone(), error.take(), keyring, has_saved.clone())? else {
+            tracing::debug!("dialog closed without connecting");
             return Ok(());
         };
+        tracing::debug!("dialog submitted");
+        diagnostics::busy("reading the saved password");
         let Some((password, source)) = credentials::dialog_password(f.password.clone(), || stored(&f.host, &f.user))
         else {
             error = Some(format!("No saved password for {}@{}; enter one.", f.user, f.host));
@@ -375,6 +394,7 @@ fn connect(
 ) -> Result<Outcome> {
     let from_dialog = dialog.is_some();
     let startup = Startup::begin();
+    diagnostics::busy("resolving the host name");
     let host = match resolve_ipv4(host_name, cli.port) {
         Ok(h) => h,
         Err(e) if from_dialog => return Ok(Outcome::Retry { msg: format!("{e:#}"), wrong_password: false }),
@@ -407,6 +427,7 @@ fn connect(
             credentials::after_dialog_auth(store, &account, &password, source, ok, d.remember_password);
         })
     };
+    diagnostics::busy("opening audio");
     let audio = if cli.no_audio {
         None
     } else {
@@ -456,6 +477,7 @@ fn connect(
         capture_on_click: cli.capture_on_click,
         reconnect: !cli.no_reconnect,
     };
+    diagnostics::busy("opening the viewer");
     let result = ui::run(event_loop, cfg, opts);
     match result {
         Err(e) if from_dialog => {

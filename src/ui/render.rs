@@ -120,6 +120,7 @@ pub struct Renderer {
     startup: Option<(crate::Startup, StartupCoverage)>,
     pub controls: Controls,
     surface: wgpu::Surface<'static>,
+    skipped: crate::diagnostics::SkippedFrames,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
@@ -252,6 +253,7 @@ impl Renderer {
             startup: None,
             controls,
             surface,
+            skipped: Default::default(),
             device,
             queue,
             config,
@@ -449,7 +451,8 @@ impl Renderer {
                 }
                 return actions;
             }
-            _ => {
+            why => {
+                self.skipped.skipped("viewer", &why);
                 for id in out.textures_delta.free.drain() {
                     self.controls.gpu.free_texture(&id);
                 }
@@ -497,6 +500,7 @@ impl Renderer {
         }
         self.queue.submit(extra.into_iter().chain([enc.finish()]));
         self.queue.present(frame);
+        self.skipped.drawn("viewer");
         if drew_canvas && let Some((startup, coverage)) = &mut self.startup {
             let (first, complete) = coverage.presented(known_canvas);
             if first {

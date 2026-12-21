@@ -53,6 +53,7 @@ The viewer opens its window before it connects, so the UI can be exercised again
 * **Session:** `src/session/` runs the control and media threads. `operating.rs` holds the quality levers and the commands for `PIPPIN_CONTROL_FIFO`.
 * **Viewer:** `src/ui/` holds the window, input forwarding, rendering, the toolbar (`controls.rs`), input capture (`capture.rs`), the connect dialog and reconnect policy.
 * **Stored details:** `src/credentials.rs` handles passwords and the keyring, `src/remember.rs` the dialog's last-used host and user. The dialog's checkboxes both save and forget, but only from the `on_auth` hook once the Mac accepts the login. Test with temporary XDG directories and without `DBUS_SESSION_BUS_ADDRESS`, so the user's own file and keyring stay untouched.
+* **Diagnostics:** `src/diagnostics.rs` holds the macOS log file and the main-thread watchdog. Call `busy()` before anything on the main thread that may block outside an event loop.
 * **Wire format:** `src/interop_tests.rs` pins messages and ciphers byte for byte to vectors from iShareScreen. A wire format change needs a matching vector.
 * **Upstream:** `reference/` is git-ignored. Clone [iShareScreen](https://github.com/renegadelink/iShareScreen) into `reference/iShareScreen` to read the Python reference implementation. It is also AGPL-3.0, so its code can be ported with credit.
 

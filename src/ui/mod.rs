@@ -15,13 +15,14 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use winit::window::{Fullscreen, CursorIcon, CustomCursor, Window, WindowAttributes, WindowId};
 
+use crate::diagnostics;
 use crate::proto::messages::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SCROLL_DOWN, BTN_SCROLL_UP, DisplayRequest};
 use crate::session::{Config, ConnectionStep, CursorShape, Event, EventSink, Session};
 use capture::{Capture, Captured};
@@ -437,6 +438,10 @@ pub(crate) fn app_window_attributes() -> WindowAttributes {
 }
 
 impl ApplicationHandler<Tagged> for App {
+    fn new_events(&mut self, _el: &ActiveEventLoop, _cause: StartCause) {
+        diagnostics::busy("handling events in the viewer");
+    }
+
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -681,9 +686,11 @@ impl ApplicationHandler<Tagged> for App {
             Some(due) => ControlFlow::WaitUntil(due),
             None => ControlFlow::Wait,
         });
+        diagnostics::idle();
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        diagnostics::busy("ending the session");
         self.end_capture();
         if let Some(s) = self.session.take() {
             s.shutdown();

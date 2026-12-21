@@ -8,12 +8,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::WindowEvent;
+use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use winit::window::{Window, WindowId};
 
 use super::Tagged;
+use crate::diagnostics;
 
 /// The window's width, in logical pixels; its height follows the contents.
 const WIDTH: f32 = 400.0;
@@ -250,6 +251,10 @@ struct Dialog {
     result: Option<Fields>,
     failure: Option<anyhow::Error>,
     repaint_at: Option<Instant>,
+    skipped: diagnostics::SkippedFrames,
+    /// Whether a frame was presented and a key arrived, to log the first ones.
+    presented: bool,
+    typed: bool,
 }
 
 /// The dialog's contents, apart from the window they are drawn in.
@@ -516,12 +521,17 @@ impl Dialog {
                 }
                 gpu.queue.submit(extra.into_iter().chain([enc.finish()]));
                 gpu.queue.present(frame);
+                self.skipped.drawn("dialog");
+                if !std::mem::replace(&mut self.presented, true) {
+                    tracing::debug!("dialog: first frame presented");
+                }
             }
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+            why @ (wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost) => {
+                self.skipped.skipped("dialog", &why);
                 gpu.surface.configure(&gpu.device, &gpu.config);
                 gpu.window.request_redraw();
             }
-            _ => {}
+            why => self.skipped.skipped("dialog", &why),
         }
         for id in out.textures_delta.free.drain() {
             gpu.egui.free_texture(&id);
@@ -538,7 +548,29 @@ impl Dialog {
     }
 }
 
+impl Dialog {
+    /// Shows in the log whether input reaches the window. Says nothing about
+    /// which keys, or how many: they may be a password.
+    fn log_event(&mut self, event: &WindowEvent) {
+        match event {
+            WindowEvent::Focused(_)
+            | WindowEvent::Occluded(_)
+            | WindowEvent::Resized(_)
+            | WindowEvent::CloseRequested
+            | WindowEvent::MouseInput { .. } => tracing::debug!("dialog: {event:?}"),
+            WindowEvent::KeyboardInput { .. } if !std::mem::replace(&mut self.typed, true) => {
+                tracing::debug!("dialog: first key event");
+            }
+            _ => {}
+        }
+    }
+}
+
 impl ApplicationHandler<Tagged> for Dialog {
+    fn new_events(&mut self, _el: &ActiveEventLoop, _cause: StartCause) {
+        diagnostics::busy("handling events in the dialog");
+    }
+
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.gpu.is_some() {
             return;
@@ -558,6 +590,7 @@ impl ApplicationHandler<Tagged> for Dialog {
     fn user_event(&mut self, _el: &ActiveEventLoop, _event: Tagged) {}
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        self.log_event(&event);
         let Some(gpu) = &mut self.gpu else { return };
         let resp = gpu.state.on_window_event(&gpu.window, &event);
         match event {
@@ -588,6 +621,7 @@ impl ApplicationHandler<Tagged> for Dialog {
             Some(t) => el.set_control_flow(ControlFlow::WaitUntil(t)),
             None => el.set_control_flow(ControlFlow::Wait),
         }
+        diagnostics::idle();
     }
 }
 
@@ -615,6 +649,9 @@ pub fn run(
         result: None,
         failure: None,
         repaint_at: None,
+        skipped: Default::default(),
+        presented: false,
+        typed: false,
     };
     el.run_app_on_demand(&mut app)?;
     if let Some(e) = app.failure {
