@@ -17,6 +17,12 @@ pub enum Failure {
     ServerRefused(String),
     #[error("server does not offer Apple auth (security types {0:?})")]
     NoAppleAuth(Vec<u8>),
+    #[error("server offers no VNC password login (security types {0:?})")]
+    NoVncAuth(Vec<u8>),
+    #[error("server wants a user name")]
+    UserNeeded,
+    #[error("server wants a password")]
+    PasswordNeeded,
     #[error("host declined the session request")]
     ShareDeclined,
     #[error("timed out waiting for the session to be shared or created")]
@@ -70,6 +76,22 @@ pub enum UserError {
          blocking UDP ports 5900-5901 from the Mac."
     )]
     NoVideo(String),
+    #[error("{0} needs a user name.")]
+    UserNeeded(String),
+    #[error("{0} needs a password.")]
+    PasswordNeeded(String),
+    #[error("{0} is a standard VNC server, which has no user names. Leave the user name empty (--user \"\") to connect.")]
+    NoUserNames(String),
+    #[error("{0} doesn't offer a VNC password login, the only kind supported without a user name.")]
+    NoVncAuth(String),
+    #[error("Can't reach {0}. Check the address, and that you're on the same network or VPN.")]
+    VncUnreachable(String),
+    #[error("{0} refused the connection. Check that its VNC server is running, and the address and port.")]
+    VncRefused(String),
+    #[error("Timed out connecting to {0}. It may be off or asleep, or the address or port may be wrong.")]
+    VncTimedOut(String),
+    #[error("Wrong password")]
+    WrongPassword,
     #[error("Connection to {0} lost.")]
     ConnectionLost(String),
     #[error("{0} ended the session.")]
@@ -85,7 +107,8 @@ impl UserError {
     /// ended the session on purpose.
     pub fn retryable(&self) -> bool {
         match self {
-            UserError::Unreachable(_) | UserError::TimedOut(_) | UserError::Refused(_) | UserError::ConnectionLost(_) => {
+            UserError::Unreachable(_) | UserError::TimedOut(_) | UserError::Refused(_) | UserError::ConnectionLost(_)
+            | UserError::VncUnreachable(_) | UserError::VncRefused(_) | UserError::VncTimedOut(_) => {
                 true
             }
             UserError::HostRejected(..)
@@ -93,8 +116,24 @@ impl UserError {
             | UserError::ShareDeclined(_)
             | UserError::HighPerfUnavailable(_)
             | UserError::NoVideo(_)
+            | UserError::UserNeeded(_)
+            | UserError::PasswordNeeded(_)
+            | UserError::NoUserNames(_)
+            | UserError::NoVncAuth(_)
+            | UserError::WrongPassword
             | UserError::HostEnded(_)
             | UserError::Other(_) => false,
+        }
+    }
+
+    /// The same for a standard VNC server, without advice about Macs.
+    pub fn for_vnc(self) -> Self {
+        match self {
+            UserError::Unreachable(h) => UserError::VncUnreachable(h),
+            UserError::Refused(h) => UserError::VncRefused(h),
+            UserError::TimedOut(h) => UserError::VncTimedOut(h),
+            UserError::AuthFailed(_) => UserError::WrongPassword,
+            e => e,
         }
     }
 }
@@ -111,6 +150,15 @@ pub fn classify(e: &anyhow::Error, host: Ipv4Addr) -> UserError {
     if let Some(f) = e.downcast_ref::<Failure>() {
         return match f {
             Failure::ServerRefused(r) => UserError::HostRejected(host, r.clone()),
+            // Security types 1 and 2 are none and VNC password.
+            Failure::NoAppleAuth(t)
+                if t.iter().any(|t| matches!(t, 1 | 2)) && !t.iter().any(|&t| crate::proto::vnc::is_apple_auth(t)) =>
+            {
+                UserError::NoUserNames(host)
+            }
+            Failure::NoVncAuth(_) => UserError::NoVncAuth(host),
+            Failure::UserNeeded => UserError::UserNeeded(host),
+            Failure::PasswordNeeded => UserError::PasswordNeeded(host),
             Failure::NoAppleAuth(_) | Failure::NoMediaAnswer => UserError::HighPerfUnavailable(host),
             Failure::ShareDeclined | Failure::ShareTimedOut => UserError::ShareDeclined(host),
             Failure::ConnectionLost => UserError::ConnectionLost(host),
@@ -179,7 +227,8 @@ mod tests {
         let c = |f| classify(&anyhow::Error::new(f), HOST);
         assert!(matches!(c(Failure::ShareDeclined), UserError::ShareDeclined(_)));
         assert!(matches!(c(Failure::ShareTimedOut), UserError::ShareDeclined(_)));
-        assert!(matches!(c(Failure::NoAppleAuth(vec![2])), UserError::HighPerfUnavailable(_)));
+        assert!(matches!(c(Failure::NoAppleAuth(vec![30, 2])), UserError::HighPerfUnavailable(_)));
+        assert!(matches!(c(Failure::NoAppleAuth(vec![2])), UserError::NoUserNames(_)));
         assert!(matches!(c(Failure::NoMediaAnswer), UserError::HighPerfUnavailable(_)));
         assert!(matches!(c(Failure::NoVideo), UserError::NoVideo(_)));
         assert_eq!(c(Failure::ConnectionLost).to_string(), "Connection to 10.0.0.2 lost.");
@@ -219,6 +268,16 @@ mod tests {
             assert!(!c(anyhow::Error::new(f)));
         }
         assert!(!c(io(ErrorKind::PermissionDenied)));
+    }
+
+    #[test]
+    fn vnc_messages_leave_macs_out() {
+        for kind in [ErrorKind::ConnectionRefused, ErrorKind::TimedOut, ErrorKind::HostUnreachable] {
+            let e = classify(&io(kind), HOST).for_vnc();
+            assert!(e.retryable() && !e.to_string().contains("Mac"), "{e}");
+        }
+        let e = classify(&anyhow::Error::new(AuthError::Rejected(1)), HOST).for_vnc();
+        assert_eq!((e.to_string().as_str(), e.retryable()), ("Wrong password", false));
     }
 
     #[test]

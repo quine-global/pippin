@@ -28,6 +28,7 @@ Tests marked `--ignored` need hardware or sample data:
 | `x11_capture_takes_shortcuts_and_pointer` | Xvfb and `xdotool`; it types. Run with `PIPPIN_TEST_ISOLATED=1 xvfb-run -a cargo test x11_capture -- --ignored`, never on a real desktop. |
 | `decodes_sample_streams`, `hw_rejects_unsupported_streams` | Sample HEVC streams in `PIPPIN_TEST_HEVC_DIR` (see `src/video/decoder.rs`). |
 | `bench_threads` | A recorded stream in `PIPPIN_BENCH_HEVC` (record one with `PIPPIN_DUMP_HEVC`). |
+| `rgbx_colours_pass_through` | A GPU or software renderer; it opens no window. |
 | `plays_on_default_device` | A working audio output. |
 
 ## Running the Viewer Without a Mac
@@ -44,12 +45,14 @@ The viewer opens its window before it connects, so the UI can be exercised again
 * **The pointer is local only over the toolbar:** The toolbar takes the pointer only while it is over the toolbar or dragging it. A button press that starts on the Mac stays with the Mac until it is released.
 * **Captured input is always released:** Capture (`src/ui/capture.rs`) ends on Ctrl+Alt+G, focus loss and the end of a session, and the message naming the shortcut shows even with the toolbar hidden. It starts on a click or a command, never on focus alone, which focus-follows-mouse desktops give on hover.
 * **No idle redraws:** Don't pass `RedrawRequested` to egui; it answers every redraw with another. Pointer movement away from the toolbar must not redraw the window.
+* **No fallback to standard VNC:** Only an empty user name selects it (`standard_vnc()` in `src/session/mod.rs`). Falling back would let a fake host collect a guessable form of a Mac account's password.
 * **Session events are generation-tagged:** Each session gets a new generation, and events from an older one are dropped (`user_event` in `src/ui/mod.rs`). Keep this when adding events.
 * **Don't log secrets:** Passwords and clipboard contents are never logged, at any verbosity. The password is stored only in the keyring, never in the dialog's state file.
 
 ## Where Things Live
 
 * **Protocol:** `src/proto/` holds the RFB control protocol: authentication, the encrypted record layer, messages and media offers. `src/rtp/` holds SRTP, RTCP feedback and HEVC depayloading.
+* **Standard VNC:** `src/proto/vnc.rs` holds the login, encodings and messages for servers that aren't High Performance Macs, `src/session/vnc.rs` their session: one TCP connection, without the media threads.
 * **Session:** `src/session/` runs the control and media threads. `operating.rs` holds the quality levers and the commands for `PIPPIN_CONTROL_FIFO`.
 * **Viewer:** `src/ui/` holds the window, input forwarding, rendering, the toolbar (`controls.rs`), input capture (`capture.rs`), the connect dialog and reconnect policy.
 * **Stored details:** `src/credentials.rs` handles passwords and the keyring, `src/remember.rs` the dialog's last-used host and user. The dialog's checkboxes both save and forget, but only from the `on_auth` hook once the Mac accepts the login. Test with temporary XDG directories and without `DBUS_SESSION_BUS_ADDRESS`, so the user's own file and keyring stay untouched.

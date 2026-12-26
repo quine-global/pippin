@@ -31,6 +31,20 @@ Normally reserved for Mac-to-Mac connections, Apple's high-performance mode deli
 pippin my-mac.local -u alice
 ```
 
+### Standard VNC Servers
+
+`pippin` also connects to ordinary VNC servers that ask only for a password, what Apple's Screen Sharing calls "Standard". Leave the user name out, and add the port to the host if it isn't 5900:
+
+```sh
+pippin vm.local:5901
+```
+
+In the connect dialog, type `vm.local:5901` into **Host** and leave **User** empty. If the dialog remembers a user name for that host, pass `--user ""` on the command line to connect without it.
+
+The picture is scaled to the window, and the server keeps its own resolution. There is no sound, the clipboard shares text only (Latin-1 characters), and the toolbar's **½** has no effect.
+
+**These connections aren't encrypted**, and VNC only uses the first 8 characters of a password. Use them on a network you trust, or through a VPN or SSH tunnel.
+
 ## Installation
 
 ### Arch Linux
@@ -108,7 +122,7 @@ The connect dialog has two separate checkboxes, both off until you tick them:
 * **Remember host and user** fills in the last Mac you connected to the next time the dialog opens. They are stored in `~/.local/state/pippin/last-connection` (or under `$XDG_STATE_HOME`), never with the password.
 * **Remember password** stores the password in your desktop keyring only. It starts out ticked if the keyring already has one for that host and user, and is hidden if there is no keyring.
 
-With both ticked, press Enter to connect. Changes take effect once you're connected: untick a checkbox and connect to forget what it had stored. `--port` isn't remembered, and saved passwords belong to a port.
+With both ticked, press Enter to connect. Changes take effect once you're connected: untick a checkbox and connect to forget what it had stored. A port typed into **Host** is remembered with it, but `--port` isn't. Saved passwords belong to a port.
 
 When prompted in a terminal, `pippin` offers to save your password to the desktop keyring. You can also pass `--save-password` to save it automatically, or `--forget-password` to remove an existing entry.
 
@@ -117,6 +131,7 @@ When prompted in a terminal, `pippin` offers to save your password to the deskto
 | Flag | Description |
 |---|---|
 | `--dialog` | Always show the GUI connect dialog, even when run from a terminal or with a saved password. |
+| `--port N` | Port to connect to (default `5900`). Can also be given with the host, as in `my-mac.local:5900`. |
 | `--session share\|alt` | Share the active user's screen (default), or log into a separate background session. |
 | `--scale N` | Set display scale. Defaults to `2` on HiDPI screens, `1` otherwise. |
 | `--no-auto-resize` | Keep the Mac's display resolution fixed instead of resizing with the window. |

@@ -58,9 +58,10 @@ impl Fields {
         (self.remember_password || self.password_choice_made).then_some(self.remember_password)
     }
 
-    /// Ready to connect; an empty password is fine when one is saved.
+    /// Ready to connect. Without a user it's standard VNC. An empty password
+    /// is fine when one is saved.
     fn complete(&self, saved: bool) -> bool {
-        !self.host.trim().is_empty() && !self.user.trim().is_empty() && (saved || !self.password.is_empty())
+        !self.host.trim().is_empty() && (saved || !self.password.is_empty())
     }
 }
 
@@ -196,9 +197,25 @@ mod tests {
         run.send(vec![button(false)]);
         // It was unticked on screen, so the click ticks it, although the
         // lookup it triggered would have done so too.
-        assert_eq!(run.lookups.get(), 1);
+        // One on opening, without a user, and one for alice.
+        assert_eq!(run.lookups.get(), 2);
         assert_eq!(run.form.fields.password_choice(), Some(true));
         assert!(run.form.fields.password_choice_made);
+    }
+
+    #[test]
+    fn connects_without_a_user() {
+        // Remembered: straight to the password.
+        let mut run = Run::new(fields("vm:5901", "", true), None, true);
+        assert_eq!(run.press(egui::Key::Enter), None, "needs a password");
+        run.send(vec![]);
+        run.retype("pw");
+        assert_eq!(run.press(egui::Key::Enter), Some(true));
+        assert_eq!(run.form.fields, Fields { password: "pw".into(), ..fields("vm:5901", "", true) });
+        // The first time, the user field still comes first.
+        let mut run = Run::new(fields("vm:5901", "", false), None, true);
+        run.retype("bob");
+        assert_eq!(run.form.fields.user, "bob");
     }
 
     #[test]
@@ -309,7 +326,7 @@ impl Form {
         if (h, u) == (&self.looked_up.0, &self.looked_up.1) {
             return false;
         }
-        self.saved = !h.is_empty() && !u.is_empty() && (self.has_saved)(h, u);
+        self.saved = !h.is_empty() && (self.has_saved)(h, u);
         self.looked_up = (h.to_owned(), u.to_owned());
         true
     }
@@ -338,6 +355,8 @@ impl Form {
             ui.heading("Connect to a Mac");
             ui.add_space(8.0);
             let focus_first = !self.focused;
+            // An empty user is a choice once it was submitted or remembered.
+            let no_user = !self.fields.host.trim().is_empty() && (self.error.is_some() || self.fields.remember_target);
             let f = &mut self.fields;
             let mut focus = None;
             let mut target_changed = false;
@@ -354,7 +373,7 @@ impl Form {
                     let r = ui.add(edit.desired_width(260.0));
                     // The password comes last and is the fallback, so there
                     // is always a focus, and Enter connects from it.
-                    if focus.is_none() && (empty || secret) {
+                    if focus.is_none() && (secret || empty && !(no_user && label == "User")) {
                         focus = Some(r.id);
                     }
                     target_changed |= !secret && r.lost_focus();

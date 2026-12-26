@@ -1,6 +1,6 @@
 # Proposal: Standard VNC Connections
 
-**Status:** Draft, nothing implemented
+**Status:** Implemented on the `add-vnc-classic` branch; not yet tried against a real server
 
 ## Summary
 
@@ -21,7 +21,7 @@ Enabling Connect alone would only move the failure to just after connecting.
 | Area | Behavior |
 |---|---|
 | Choosing the mode | A blank username means standard VNC. With a username, `pippin` uses Apple's login only. |
-| Dialog | Connect works with User blank. Same fields and layout. |
+| Dialog | Connect works with User blank, once there is a password. Same fields and layout. |
 | Port | Host accepts `host:port`, e.g. `vm.local:5901`. `--port` still works; giving two different ports is an error. |
 | Command line | `pippin vm.local:5901` works without `--user` and prompts for the password. |
 | Remembering | Host, port and password can be remembered with a blank username. |

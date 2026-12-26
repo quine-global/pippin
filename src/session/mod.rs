@@ -14,11 +14,14 @@
 //! * `clipboard` mirrors text between the local and remote pasteboards.
 //! * `control-fifo` (debug, `PIPPIN_CONTROL_FIFO`) switches the operating
 //!   point mid-session; `stats-json` (`--stats-json`) writes metrics.
+//!
+//! A standard VNC session has only `control` and `clipboard` (see `vnc.rs`).
 
 mod control;
 mod media;
 mod metrics;
 mod operating;
+mod vnc;
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -66,6 +69,7 @@ pub struct Config {
     /// Share the media ports with sessions to other hosts (see
     /// `--share-ports`). Off, a second session fails to bind them.
     pub share_ports: bool,
+    /// Empty for standard VNC, which has no user names.
     pub user: String,
     pub password: String,
     pub session_mode: SessionMode,
@@ -93,6 +97,15 @@ pub struct Config {
     pub control_fifo: Option<PathBuf>,
     /// Plays the Mac's sound; `None` asks the host not to send any.
     pub audio: Option<crate::audio::Player>,
+}
+
+impl Config {
+    /// Connect with standard VNC instead of High Performance. Only ever the
+    /// user's choice: falling back to it would let a fake host collect a
+    /// guessable form of a Mac account's password.
+    pub fn standard_vnc(&self) -> bool {
+        self.user.is_empty()
+    }
 }
 
 pub type AuthHook = Arc<dyn Fn(bool) + Send + Sync>;
@@ -220,6 +233,8 @@ pub struct Shared {
     clock: Clock,
     stop: AtomicBool,
     control: OnceLock<Arc<Control>>,
+    /// Set instead of `control` in a standard VNC session.
+    vnc: OnceLock<Arc<vnc::Client>>,
     sink: Arc<dyn EventSink>,
     pub(crate) frames: Arc<FrameStore>,
     /// Tile count from the latest media answer.
@@ -309,6 +324,7 @@ impl Session {
             clock: Clock(Instant::now()),
             stop: AtomicBool::new(false),
             control: OnceLock::new(),
+            vnc: OnceLock::new(),
             sink,
             frames: Arc::new(FrameStore::default()),
             tiles: AtomicU32::new(crate::proto::offers::TILES_PER_FRAME as u32),
@@ -333,7 +349,7 @@ impl Session {
         let main = thread::Builder::new()
             .name("control".into())
             .spawn(move || {
-                let host = cfg.host;
+                let (host, standard) = (cfg.host, cfg.standard_vnc());
                 // A session shut down while still connecting may hold the
                 // UDP ports until its handshake gives up; wait for it.
                 join_detached();
@@ -344,6 +360,7 @@ impl Session {
                     let e = result.err().unwrap_or_else(|| Failure::HostClosed.into());
                     tracing::debug!("session ended: {e:?}");
                     let err = crate::errors::classify(&e, host);
+                    let err = if standard { err.for_vnc() } else { err };
                     let msg = err.to_string();
                     shared.sink.emit(if err.retryable() { Event::Lost(msg) } else { Event::Closed(Some(msg)) });
                 }
@@ -366,7 +383,14 @@ impl Session {
         self.shared.control.get()
     }
 
+    fn vnc(&self) -> Option<&Arc<vnc::Client>> {
+        self.shared.vnc.get()
+    }
+
     pub fn key(&self, down: bool, keysym: u32) {
+        if let Some(c) = self.vnc() {
+            return c.key(down, keysym);
+        }
         if let Some(c) = self.control() {
             c.send(&messages::key_event(down, keysym));
         }
@@ -374,6 +398,9 @@ impl Session {
 
     /// Pointer position in canvas pixels plus the RFB button mask.
     pub fn pointer(&self, buttons: u8, x: u16, y: u16) {
+        if let Some(c) = self.vnc() {
+            return c.pointer(buttons, x, y);
+        }
         if let Some(c) = self.control() {
             // The host takes positions across all its displays; the canvas
             // is the one display it streams.
@@ -384,8 +411,12 @@ impl Session {
     }
 
     /// Asks the host to resize its virtual display. Returns false, sending
-    /// nothing, while the session is still connecting.
+    /// nothing, while the session is still connecting. A standard VNC server
+    /// keeps its size.
     pub fn resize(&self, req: DisplayRequest) -> bool {
+        if self.vnc().is_some() {
+            return true;
+        }
         let Some(c) = self.control() else { return false };
         {
             tracing::info!(
@@ -417,7 +448,10 @@ impl Session {
             let _ = socket2::SockRef::from(&w.0).set_linger(Some(Duration::ZERO));
             let _ = w.0.shutdown(std::net::Shutdown::Both);
         }
-        if self.control().is_none() {
+        if first && let Some(c) = self.vnc() {
+            c.close();
+        }
+        if self.control().is_none() && self.vnc().is_none() {
             if let Some(s) = self.shared.connecting.lock().take() {
                 let _ = s.shutdown(std::net::Shutdown::Both);
             }
@@ -521,7 +555,35 @@ fn spawn(threads: &Mutex<Vec<JoinHandle<()>>>, name: &str, f: impl FnOnce() + Se
     threads.lock().push(t);
 }
 
+/// Makes the kernel drop a connection whose sent data goes unacknowledged
+/// for [`CONTROL_ACK_TIMEOUT`].
+fn drop_when_unacknowledged(stream: &TcpStream) {
+    #[cfg(target_os = "linux")]
+    let _ = socket2::SockRef::from(stream).set_tcp_user_timeout(Some(CONTROL_ACK_TIMEOUT));
+    #[cfg(target_os = "macos")]
+    {
+        // macOS's equivalent: drop after retransmitting for this many seconds.
+        use std::os::fd::AsRawFd;
+        /// <netinet/tcp.h>; the libc crate doesn't have it.
+        const TCP_RXT_CONNDROPTIME: libc::c_int = 0x80;
+        let secs = CONTROL_ACK_TIMEOUT.as_secs().max(1) as libc::c_int;
+        // SAFETY: a valid socket and an int-sized option value.
+        unsafe {
+            libc::setsockopt(
+                stream.as_raw_fd(),
+                libc::IPPROTO_TCP,
+                TCP_RXT_CONNDROPTIME,
+                (&secs as *const libc::c_int).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
+    }
+}
+
 fn run(cfg: Config, display: DisplayRequest, shared: Arc<Shared>, threads: &Mutex<Vec<JoinHandle<()>>>) -> Result<()> {
+    if cfg.standard_vnc() {
+        return vnc::run(&cfg, &shared, threads);
+    }
     let addr = SocketAddrV4::new(cfg.host, cfg.port);
     let ctrl_dest = SocketAddrV4::new(cfg.host, cfg.port);
     let video_dest = SocketAddrV4::new(cfg.host, cfg.port + 1);
@@ -623,26 +685,7 @@ fn run(cfg: Config, display: DisplayRequest, shared: Arc<Shared>, threads: &Mute
     // We write to the host every tick (cursor poll), so a host that went to
     // sleep or a vanished network shows up as unacknowledged data; give up
     // after this long instead of the kernel's ~15 minutes of retransmits.
-    #[cfg(target_os = "linux")]
-    let _ = socket2::SockRef::from(&neg.stream).set_tcp_user_timeout(Some(CONTROL_ACK_TIMEOUT));
-    #[cfg(target_os = "macos")]
-    {
-        // macOS's equivalent: drop after retransmitting for this many seconds.
-        use std::os::fd::AsRawFd;
-        /// <netinet/tcp.h>; the libc crate doesn't have it.
-        const TCP_RXT_CONNDROPTIME: libc::c_int = 0x80;
-        let secs = CONTROL_ACK_TIMEOUT.as_secs().max(1) as libc::c_int;
-        // SAFETY: a valid socket and an int-sized option value.
-        unsafe {
-            libc::setsockopt(
-                neg.stream.as_raw_fd(),
-                libc::IPPROTO_TCP,
-                TCP_RXT_CONNDROPTIME,
-                (&secs as *const libc::c_int).cast(),
-                size_of::<libc::c_int>() as libc::socklen_t,
-            );
-        }
-    }
+    drop_when_unacknowledged(&neg.stream);
     let mut reader = neg.stream.try_clone()?;
     reader.set_read_timeout(None)?;
     let control = Arc::new(Control {

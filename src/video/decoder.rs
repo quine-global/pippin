@@ -7,6 +7,7 @@
 
 use std::ffi::{CStr, CString};
 use std::ptr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use anyhow::{Result, anyhow, bail};
@@ -47,6 +48,9 @@ pub enum Layout {
     SemiPlanar,
     /// One plane of V, U, Y, X/A bytes per pixel (VUYX, VUYA).
     Vuyx,
+    /// One plane of R, G, B, X bytes per pixel, from standard VNC. Always
+    /// the whole canvas.
+    Rgbx,
 }
 
 impl Layout {
@@ -54,7 +58,7 @@ impl Layout {
         match self {
             Layout::Planar => 3,
             Layout::SemiPlanar => 2,
-            Layout::Vuyx => 1,
+            Layout::Vuyx | Layout::Rgbx => 1,
         }
     }
 
@@ -62,10 +66,17 @@ impl Layout {
     pub fn texel_bytes(self, i: usize) -> u32 {
         match (self, i) {
             (Layout::SemiPlanar, 1) => 2,
-            (Layout::Vuyx, _) => 4,
+            (Layout::Vuyx | Layout::Rgbx, _) => 4,
             _ => 1,
         }
     }
+}
+
+/// What holds a picture's samples.
+enum Samples {
+    Frame(FrameRef),
+    /// Rows of plane 0 without padding.
+    Memory(Arc<Vec<u8>>),
 }
 
 /// A decoded picture.
@@ -76,21 +87,40 @@ pub struct Picture {
     pub chroma_width: u32,
     pub chroma_height: u32,
     pub layout: Layout,
-    frame: FrameRef,
+    samples: Samples,
     /// The decoder flagged concealment or a reference error in this frame.
     pub damaged: bool,
 }
 
 impl Picture {
+    /// A whole canvas of RGBX pixels.
+    pub fn from_rgbx(width: u32, height: u32, pixels: Arc<Vec<u8>>) -> Self {
+        assert_eq!(pixels.len(), width as usize * height as usize * 4);
+        Self {
+            pts: 0,
+            width,
+            height,
+            chroma_width: 0,
+            chroma_height: 0,
+            layout: Layout::Rgbx,
+            samples: Samples::Memory(pixels),
+            damaged: false,
+        }
+    }
+
     /// Plane `i` of `layout.planes()`; plane 0 holds luma.
     pub fn plane(&self, i: usize) -> PlaneRef<'_> {
         let (w, h) = match (self.layout, i) {
-            (Layout::Vuyx, _) | (_, 0) => (self.width, self.height),
+            (Layout::Vuyx | Layout::Rgbx, _) | (_, 0) => (self.width, self.height),
             _ => (self.chroma_width, self.chroma_height),
         };
         let row = (w * self.layout.texel_bytes(i)) as usize;
+        let frame = match &self.samples {
+            Samples::Frame(f) => f,
+            Samples::Memory(data) => return PlaneRef { data, stride: row as u32, width: w, height: h },
+        };
         unsafe {
-            let f = self.frame.0;
+            let f = frame.0;
             let stride = (*f).linesize[i] as u32;
             let len = if h == 0 { 0 } else { (h - 1) as usize * stride as usize + row };
             PlaneRef { data: std::slice::from_raw_parts((*f).data[i], len), stride, width: w, height: h }
@@ -465,7 +495,7 @@ impl Decoder {
                 chroma_width: cw,
                 chroma_height: ch,
                 layout,
-                frame,
+                samples: Samples::Frame(frame),
                 damaged,
             })
         }
@@ -546,6 +576,7 @@ mod tests {
                 Layout::Planar => (c, 0),
                 Layout::SemiPlanar => (c.min(1), c.saturating_sub(1)),
                 Layout::Vuyx => (0, [2, 1, 0][c]),
+                Layout::Rgbx => unreachable!("not from a decoder"),
             };
             let pl = p.plane(i);
             let bpt = p.layout.texel_bytes(i);

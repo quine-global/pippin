@@ -1,5 +1,5 @@
 //! Draws the decoded canvas: the decoder's planes uploaded as-is (R8, Rg8
-//! or Rgba8) and converted to RGB in a fragment shader, letterboxed into
+//! or Rgba8) and converted to RGB in a fragment shader (standard VNC's are RGB already), letterboxed into
 //! the window.
 
 use std::sync::Arc;
@@ -21,6 +21,8 @@ const SHADER: &str = r#"
 override y_ch: u32 = 0u;
 override u_ch: u32 = 0u;
 override v_ch: u32 = 0u;
+// 1 if those are R, G and B instead.
+override rgb: u32 = 0u;
 
 struct Out {
     @builtin(position) pos: vec4<f32>,
@@ -40,14 +42,19 @@ fn vs(@builtin(vertex_index) i: u32) -> Out {
 // BT.709, full range.
 fn rgb_at(i: Out) -> vec4<f32> {
     let y = textureSample(y_tex, samp, i.uv)[y_ch];
-    let cb = textureSample(u_tex, samp, i.uv)[u_ch] - 0.5;
-    let cr = textureSample(v_tex, samp, i.uv)[v_ch] - 0.5;
-    let rgb = vec3<f32>(
+    let u = textureSample(u_tex, samp, i.uv)[u_ch];
+    let v = textureSample(v_tex, samp, i.uv)[v_ch];
+    if rgb == 1u {
+        return vec4<f32>(y, u, v, 1.0);
+    }
+    let cb = u - 0.5;
+    let cr = v - 0.5;
+    let c = vec3<f32>(
         y + 1.5748 * cr,
         y - 0.187324 * cb - 0.468124 * cr,
         y + 1.8556 * cb,
     );
-    return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 
 @fragment
@@ -63,9 +70,13 @@ fn fs_dim(i: Out) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// Each layout with the texture channels holding Y, U and V.
-const LAYOUTS: [(Layout, [f64; 3]); 3] =
-    [(Layout::Planar, [0.0, 0.0, 0.0]), (Layout::SemiPlanar, [0.0, 0.0, 1.0]), (Layout::Vuyx, [2.0, 1.0, 0.0])];
+/// Each layout with the texture channels holding Y, U and V, or R, G and B.
+const LAYOUTS: [(Layout, [f64; 3]); 4] = [
+    (Layout::Planar, [0.0, 0.0, 0.0]),
+    (Layout::SemiPlanar, [0.0, 0.0, 1.0]),
+    (Layout::Vuyx, [2.0, 1.0, 0.0]),
+    (Layout::Rgbx, [0.0, 1.0, 2.0]),
+];
 
 fn layout_index(layout: Layout) -> usize {
     LAYOUTS.iter().position(|(l, _)| *l == layout).unwrap()
@@ -217,7 +228,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let make_pipeline = |fs, ch: [f64; 3]| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let make_pipeline = |fs, layout, ch: [f64; 3]| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(fs),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -233,7 +244,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some(fs),
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[("y_ch", ch[0]), ("u_ch", ch[1]), ("v_ch", ch[2])],
+                    constants: &[("y_ch", ch[0]), ("u_ch", ch[1]), ("v_ch", ch[2]), ("rgb", f64::from(layout == Layout::Rgbx))],
                     ..Default::default()
                 },
                 targets: &[Some(view_format.into())],
@@ -241,7 +252,7 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        let pipelines = LAYOUTS.iter().map(|&(_, ch)| (make_pipeline("fs", ch), make_pipeline("fs_dim", ch))).collect();
+        let pipelines = LAYOUTS.iter().map(|&(l, ch)| (make_pipeline("fs", l, ch), make_pipeline("fs_dim", l, ch))).collect();
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("planes"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -314,6 +325,7 @@ impl Renderer {
             .map(|(i, &(w, h))| {
                 let (format, fill): (_, &[u8]) = match (layout, i) {
                     (Layout::Vuyx, _) => (wgpu::TextureFormat::Rgba8Unorm, &[0x80, 0x80, 0x00, 0xff]),
+                    (Layout::Rgbx, _) => (wgpu::TextureFormat::Rgba8Unorm, &[0x00, 0x00, 0x00, 0xff]),
                     (_, 0) => (wgpu::TextureFormat::R8Unorm, &[0x00]),
                     (Layout::SemiPlanar, _) => (wgpu::TextureFormat::Rg8Unorm, &[0x80, 0x80]),
                     _ => (wgpu::TextureFormat::R8Unorm, &[0x80]),
@@ -364,6 +376,12 @@ impl Renderer {
             return;
         }
         let tile = tile as u32;
+        if pic.layout == Layout::Rgbx {
+            // It's the whole canvas, and can get here before the event with
+            // the canvas's new size, which must not discard it then: a still
+            // desktop sends no other.
+            self.canvas = Some((pic.width, pic.height));
+        }
         let height = match self.canvas {
             Some((_, h)) => h,
             None => pic.height * (tile + 1),
@@ -520,7 +538,7 @@ impl Renderer {
 
 #[cfg(test)]
 mod tests {
-    use super::StartupCoverage;
+    use super::*;
 
     #[test]
     fn startup_requires_presented_rows_from_the_current_textures() {
@@ -536,5 +554,104 @@ mod tests {
         coverage.uploaded(4, 7, 7);
         assert_eq!(coverage.presented(false), (false, false)); // size still inferred
         assert_eq!(coverage.presented(true), (false, true));
+    }
+
+    /// Draws one RGBX pixel offscreen with the standard VNC pipeline.
+    #[test]
+    #[ignore = "needs a GPU or software renderer"]
+    fn rgbx_colours_pass_through() {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        });
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let ch = LAYOUTS[layout_index(Layout::Rgbx)].1;
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &[("y_ch", ch[0]), ("u_ch", ch[1]), ("v_ch", ch[2]), ("rgb", 1.0)],
+                    ..Default::default()
+                },
+                targets: &[Some(format.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let size = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
+        let texture = |usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let source = texture(wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let target = texture(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        let row = |n| wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n), rows_per_image: None };
+        queue.write_texture(source.as_image_copy(), &[200, 100, 50, 0], row(4), size);
+        let (from, to) = (source.create_view(&Default::default()), target.create_view(&Default::default()));
+        let sampler = device.create_sampler(&Default::default());
+        let plane = |binding| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(&from) };
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                plane(0),
+                plane(1),
+                plane(2),
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&sampler) },
+            ],
+        });
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &to,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Default::default(),
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        enc.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: row(256) },
+            size,
+        );
+        queue.submit([enc.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        assert_eq!(buffer.slice(..).get_mapped_range().unwrap()[..4], [200, 100, 50, 255]);
     }
 }

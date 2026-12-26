@@ -52,13 +52,14 @@ impl Startup {
 }
 
 #[derive(Parser)]
-#[command(version, about = "Connect to a Mac's built-in Screen Sharing in high-performance mode")]
+#[command(version, about = "Connect to a Mac's built-in Screen Sharing in high-performance mode, or to a VNC server")]
 struct Cli {
-    /// Host name or IPv4 address of the Mac. Asked for in the connect
-    /// dialog when missing and there is no terminal.
+    /// Host name or IPv4 address, optionally with a port (vm.local:5901).
+    /// Asked for in the connect dialog when missing and there is no terminal.
     host: Option<String>,
-    /// macOS account name. Optional when the host was last connected with
-    /// --dialog and the target was saved; the remembered user is reused.
+    /// macOS account name. If missing, the one the connect dialog remembers
+    /// for this host is used. Without either, or with "", connects to a
+    /// standard VNC server, which only has a password.
     #[arg(short, long, env = "PIPPIN_USER")]
     user: Option<String>,
     /// Always show the connect dialog, even with a terminal or a stored
@@ -79,8 +80,9 @@ struct Cli {
     /// Delete the keyring entry for this account and exit.
     #[arg(long)]
     forget_password: bool,
-    #[arg(long, default_value_t = 5900)]
-    port: u16,
+    /// Port to connect to [default: 5900].
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+    port: Option<u16>,
     /// Share the media ports with another pippin that is connected to
     /// another Mac. Both need this option.
     #[arg(long)]
@@ -175,6 +177,32 @@ fn parse_size(s: &str) -> Result<(u32, u32), String> {
     Ok((w, h))
 }
 
+const DEFAULT_PORT: u16 = 5900;
+
+/// Splits a host as typed, which may end in `:port`, into name and port.
+fn endpoint(host: &str, port: Option<u16>) -> Result<(&str, u16)> {
+    let (name, typed) = match host.split_once(':') {
+        Some((name, p)) => {
+            let p = p.parse().ok().filter(|p| *p != 0);
+            (name, Some(p.with_context(|| format!("bad port in {host}: expected HOST:PORT"))?))
+        }
+        None => (host, None),
+    };
+    if name.is_empty() {
+        bail!("no host name in {host}");
+    }
+    match (typed, port) {
+        (Some(a), Some(b)) if a != b => bail!("{host} and --port {b} name different ports"),
+        _ => Ok((name, typed.or(port).unwrap_or(DEFAULT_PORT))),
+    }
+}
+
+/// The keyring account for a host as typed.
+fn account(user: &str, host: &str, port: Option<u16>) -> Result<String> {
+    let (name, port) = endpoint(host, port)?;
+    Ok(credentials::account(user, name, port))
+}
+
 fn resolve_ipv4(host: &str, port: u16) -> Result<Ipv4Addr> {
     (host, port)
         .to_socket_addrs()
@@ -248,10 +276,10 @@ fn run() -> Result<()> {
     }
     let store: Arc<dyn credentials::Store> = Arc::new(credentials::Keyring);
     if cli.forget_password {
-        let (Some(host), Some(user)) = (&cli.host, &cli.user) else {
-            bail!("--forget-password needs the host and --user");
+        let Some(host) = &cli.host else {
+            bail!("--forget-password needs the host, and --user unless it's a standard VNC server");
         };
-        let account = credentials::account(user, host, cli.port);
+        let account = account(cli.user.as_deref().unwrap_or_default(), host, cli.port)?;
         match store.delete(&account) {
             Ok(true) => println!("removed stored password for {account}"),
             Ok(false) => println!("no stored password for {account}"),
@@ -266,13 +294,14 @@ fn run() -> Result<()> {
         let h = cli.host.as_deref()?;
         remembered.as_ref().filter(|t| t.host.eq_ignore_ascii_case(h)).map(|t| t.user.clone())
     });
-    let target = cli.host.clone().zip(effective_user);
+    // Without a user it's standard VNC.
+    let target = cli.host.clone().map(|h| (h, effective_user.unwrap_or_default()));
     let mut found = None;
     if let Some((host, user)) = &target
         && !cli.dialog
     {
         let mut stdin = cli.password_stdin.then(|| std::io::stdin().lock());
-        let account = credentials::account(user, host, cli.port);
+        let account = account(user, host, cli.port)?;
         found = credentials::lookup(
             cli.password.clone(),
             stdin.as_mut().map(|s| s as &mut dyn BufRead),
@@ -286,11 +315,15 @@ fn run() -> Result<()> {
     let (host, user, password, source) = match (mode, target, found) {
         (credentials::Mode::Direct, Some((h, u)), Some((p, s))) => (h, u, p, s),
         (credentials::Mode::Terminal, Some((h, u)), _) => {
-            let p = rpassword::prompt_password(format!("Password for {u}@{h}: "))?;
+            let p = rpassword::prompt_password(if u.is_empty() {
+                format!("VNC password for {h}: ")
+            } else {
+                format!("Password for {u}@{h}: ")
+            })?;
             // Asked up front, while the user is at the terminal; the password
             // is only stored once the host accepts it.
             if !cli.save_password
-                && credentials::available(store.as_ref(), &credentials::account(&u, &h, cli.port))
+                && credentials::available(store.as_ref(), &account(&u, &h, cli.port)?)
                 && credentials::confirm_save(&mut std::io::stdin().lock())
             {
                 save = true;
@@ -298,7 +331,7 @@ fn run() -> Result<()> {
             (h, u, p, credentials::Source::Prompt)
         }
         (credentials::Mode::Dialog, ..) => return dialog_loop(&mut event_loop, &cli, &store),
-        _ => bail!("the host and --user are required (or use --dialog)"),
+        _ => bail!("the host is required (or use --dialog)"),
     };
     connect(&mut event_loop, &cli, &store, &host, &user, password, source, save, None).map(drop)
 }
@@ -326,17 +359,20 @@ fn dialog_loop(
     let mut error = None;
     let port = cli.port;
     // Probed once: the keyring doesn't come and go while the dialog is open.
-    let keyring = credentials::available(store.as_ref(), &credentials::account(&fields.user, &fields.host, port));
-    let stored = |host: &str, user: &str| match store.get(&credentials::account(user, host, port)) {
+    let keyring = credentials::available(
+        store.as_ref(),
+        &credentials::account(&fields.user, &fields.host, port.unwrap_or(DEFAULT_PORT)),
+    );
+    let stored = |host: &str, user: &str| match account(user, host, port).and_then(|a| store.get(&a)) {
         Ok(p) => p,
         Err(e) => {
-            tracing::warn!("keyring unavailable: {e:#}");
+            tracing::warn!("no saved password: {e:#}");
             None
         }
     };
     let has_saved = {
         let store = store.clone();
-        move |host: &str, user: &str| matches!(store.get(&credentials::account(user, host, port)), Ok(Some(_)))
+        move |host: &str, user: &str| matches!(account(user, host, port).and_then(|a| store.get(&a)), Ok(Some(_)))
     };
     fields.remember_password = keyring && (cli.save_password || has_saved(&fields.host, &fields.user));
     loop {
@@ -348,7 +384,8 @@ fn dialog_loop(
         diagnostics::busy("reading the saved password");
         let Some((password, source)) = credentials::dialog_password(f.password.clone(), || stored(&f.host, &f.user))
         else {
-            error = Some(format!("No saved password for {}@{}; enter one.", f.user, f.host));
+            let at = if f.user.is_empty() { "" } else { "@" };
+            error = Some(format!("No saved password for {}{at}{}; enter one.", f.user, f.host));
             fields = f;
             continue;
         };
@@ -402,12 +439,13 @@ fn connect(
     let from_dialog = dialog.is_some();
     let startup = Startup::begin();
     diagnostics::busy("resolving the host name");
-    let host = match resolve_ipv4(host_name, cli.port) {
-        Ok(h) => h,
+    let resolved = endpoint(host_name, cli.port).and_then(|(name, port)| Ok((resolve_ipv4(name, port)?, name, port)));
+    let (host, name, port) = match resolved {
+        Ok(r) => r,
         Err(e) if from_dialog => return Ok(Outcome::Retry { msg: format!("{e:#}"), wrong_password: false }),
         Err(e) => return Err(e),
     };
-    let account = credentials::account(user, host_name, cli.port);
+    let account = credentials::account(user, name, port);
     let rejected = Arc::new(AtomicBool::new(false));
     // Set on the first accepted login. The hook runs for every reconnect
     // too, so saving happens at most once per password (one connect() call
@@ -435,7 +473,7 @@ fn connect(
         })
     };
     diagnostics::busy("opening audio");
-    let audio = if cli.no_audio {
+    let audio = if cli.no_audio || user.is_empty() {
         None
     } else {
         audio::Player::new()
@@ -445,7 +483,7 @@ fn connect(
     let cfg = session::Config {
         startup,
         host,
-        port: cli.port,
+        port,
         share_ports: cli.share_ports,
         user: user.to_owned(),
         password: password.clone(),
@@ -490,9 +528,33 @@ fn connect(
         Err(e) if from_dialog => {
             tracing::debug!("{e:?}");
             let wrong_password = rejected.load(Ordering::SeqCst);
-            let msg = if wrong_password { "Wrong user name or password".into() } else { format!("{e:#}") };
+            // Standard VNC has its own message, without a user name.
+            let msg = if wrong_password && !user.is_empty() {
+                "Wrong user name or password".into()
+            } else {
+                format!("{e:#}")
+            };
             Ok(Outcome::Retry { msg, wrong_password })
         }
         r => r.map(|()| Outcome::Done),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_with_port() {
+        assert_eq!(endpoint("mac", None).unwrap(), ("mac", 5900));
+        assert_eq!(endpoint("mac", Some(5902)).unwrap(), ("mac", 5902));
+        assert_eq!(endpoint("vm.local:5901", None).unwrap(), ("vm.local", 5901));
+        assert_eq!(endpoint("10.0.0.2:5901", Some(5901)).unwrap(), ("10.0.0.2", 5901));
+        for bad in ["vm:", "vm:0", "vm:70000", "vm:x", ":5901", "", "fe80::1"] {
+            assert!(endpoint(bad, None).is_err(), "{bad}");
+        }
+        assert!(endpoint("vm:5901", Some(5900)).is_err(), "different ports");
+        // The same entry however the port was given.
+        assert_eq!(account("", "vm:5901", None).unwrap(), account("", "vm", Some(5901)).unwrap());
     }
 }

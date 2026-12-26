@@ -47,6 +47,7 @@ libloading = "0.8.9"
 egui = "0.36"
 egui-wgpu = { version = "0.36", default-features = false }
 egui-winit = { version = "0.36", default-features = false, features = ["clipboard"] }
+des = "0.8"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.6.1", features = ["wayland-data-control"] }

@@ -36,6 +36,9 @@ const RESIZE_DEBOUNCE: Duration = Duration::from_millis(500);
 /// press/release pairs are its only scroll input), so scrolling is sent as
 /// one click per point. A mouse-wheel notch becomes this many points.
 const SCROLL_POINTS_PER_LINE: f64 = 32.0;
+/// A standard VNC server scrolls a few lines per click, so there a notch is
+/// one click.
+const VNC_SCROLL_POINTS_PER_CLICK: f64 = SCROLL_POINTS_PER_LINE;
 /// Clicks sent per input event at most; the rest carries over, so a hard
 /// flick doesn't flood the control channel in one go.
 const SCROLL_MAX_CLICKS_PER_EVENT: f64 = 200.0;
@@ -269,7 +272,7 @@ impl App {
 
     /// Scrolls by `points` (positive is up), carrying any fraction.
     fn scroll(&mut self, points: f64) {
-        self.scroll_accum += points;
+        self.scroll_accum += if self.cfg.standard_vnc() { points / VNC_SCROLL_POINTS_PER_CLICK } else { points };
         let clicks = self.scroll_accum.trunc().clamp(-SCROLL_MAX_CLICKS_PER_EVENT, SCROLL_MAX_CLICKS_PER_EVENT);
         self.scroll_accum -= clicks;
         let bit = if clicks > 0.0 { BTN_SCROLL_UP } else { BTN_SCROLL_DOWN };

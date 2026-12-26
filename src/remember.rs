@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 pippin contributors.
 
-//! The connect dialog's last-used host and user, kept in a small state file
+//! The connect dialog's last-used host (with its port, if typed there) and
+//! user, which is empty for standard VNC, kept in a small state file
 //! of `key=value` lines. The password never goes here, only to the keyring.
 //! Trouble with the file is only ever a warning.
 
@@ -41,10 +42,9 @@ pub fn load(path: &Path) -> Option<Target> {
         }
     };
     let get = |key| {
-        let value = text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('='))?.trim();
-        (!value.is_empty()).then(|| value.to_owned())
+        text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).map(|v| v.trim().to_owned())
     };
-    let target = get("host").zip(get("user")).map(|(host, user)| Target { host, user });
+    let target = get("host").filter(|h| !h.is_empty()).zip(get("user")).map(|(host, user)| Target { host, user });
     if target.is_none() {
         tracing::warn!("ignoring {}: no host and user in it", path.display());
     }
@@ -133,7 +133,7 @@ mod tests {
         let dir = Dir::new();
         let file = dir.file();
         assert_eq!(load(&file), None);
-        for t in [target("mac.local", "alice"), target("10.0.0.2", "böb = x")] {
+        for t in [target("mac.local", "alice"), target("vm:5901", ""), target("10.0.0.2", "böb = x")] {
             after_auth(&file, &t, true, true);
             assert_eq!(load(&file), Some(t));
         }

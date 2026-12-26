@@ -21,6 +21,22 @@ use crossbeam_channel::{Receiver, RecvTimeoutError};
 use crate::proto::clipboard::{Content, send_png, send_text};
 use crate::session::{Control, Shared};
 
+/// Where local clipboard changes go.
+pub(crate) trait Peer {
+    fn send_text(&self, text: &str);
+    fn send_png(&self, png: &[u8]);
+}
+
+impl Peer for Control {
+    fn send_text(&self, text: &str) {
+        self.send(&send_text(text));
+    }
+
+    fn send_png(&self, png: &[u8]) {
+        self.send(&send_png(png));
+    }
+}
+
 const POLL: Duration = Duration::from_millis(500);
 /// Larger texts are not mirrored to the host.
 const MAX_SEND: usize = 8 << 20;
@@ -181,7 +197,7 @@ impl Local {
     }
 }
 
-pub(crate) fn run(shared: Arc<Shared>, control: Arc<Control>, remote: Receiver<Content>) {
+pub(crate) fn run(shared: Arc<Shared>, peer: Arc<impl Peer>, remote: Receiver<Content>) {
     let clip = match arboard::Clipboard::new() {
         Ok(c) => c,
         Err(e) => {
@@ -231,11 +247,11 @@ pub(crate) fn run(shared: Arc<Shared>, control: Arc<Control>, remote: Receiver<C
             }
             Value::Text(t) => {
                 tracing::debug!("sending local clipboard text to host ({} bytes)", t.len());
-                control.send(&send_text(t));
+                peer.send_text(t);
             }
             Value::Png(p) => {
                 tracing::debug!("sending local clipboard image to host ({} bytes)", p.len());
-                control.send(&send_png(p));
+                peer.send_png(p);
             }
         }
     }
