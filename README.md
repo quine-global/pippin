@@ -187,6 +187,7 @@ cargo test
 * **Freeze Diagnostics:** Opened from Finder, the macOS app logs at debug level to `~/Library/Logs/pippin/pippin.log` and keeps the previous run in `pippin.previous.log`. If the main thread is stuck for over 2 s, the log says what it was doing, and `freeze.txt` next to it gets the first freeze's thread stacks. Elsewhere the same messages go to stderr.
 * **Network Telemetry:** Pass `--stats-json FILE` to log per-second metrics (schema in `src/session/metrics.rs`).
 * **Live Control:** Set `PIPPIN_CONTROL_FIFO=/tmp/pippin.ctl` to adjust parameters on the fly (e.g., `echo 'render_scale 0.5' > /tmp/pippin.ctl`). Supported commands (`render_scale`, `after_loss`, `hold`, `recovery`, `ltr`, `fps`, `keyframe`, `restart`) are documented in `src/session/operating.rs`.
+* **Version Bumps:** Change `version` in `Cargo.toml`, run `cargo update --workspace` and add a release to `packaging/flatpak/dev.getpippin.Pippin.metainfo.xml`. Run `packaging/check-versions.sh` before tagging, and commit `Cargo.lock` with the rest: the packages build with `--locked`, which refuses a stale one.
 * **AUR Packaging:** AUR package definitions live in `packaging/aur/`. After tagging a release, bump `pkgver` in `packaging/aur/pippin/PKGBUILD`, then run `updpkgsums` and `makepkg --printsrcinfo > .SRCINFO` before pushing to the AUR.
 
 ## Support
