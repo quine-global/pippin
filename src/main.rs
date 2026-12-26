@@ -57,7 +57,8 @@ struct Cli {
     /// Host name or IPv4 address of the Mac. Asked for in the connect
     /// dialog when missing and there is no terminal.
     host: Option<String>,
-    /// macOS account name.
+    /// macOS account name. Optional when the host was last connected with
+    /// --dialog and the target was saved; the remembered user is reused.
     #[arg(short, long, env = "PIPPIN_USER")]
     user: Option<String>,
     /// Always show the connect dialog, even with a terminal or a stored
@@ -259,7 +260,13 @@ fn run() -> Result<()> {
         return Ok(());
     }
     let tty = std::io::stdin().is_terminal();
-    let target = cli.host.clone().zip(cli.user.clone());
+    let state_file = remember::path();
+    let remembered = state_file.as_deref().and_then(remember::load);
+    let effective_user = cli.user.clone().or_else(|| {
+        let h = cli.host.as_deref()?;
+        remembered.as_ref().filter(|t| t.host.eq_ignore_ascii_case(h)).map(|t| t.user.clone())
+    });
+    let target = cli.host.clone().zip(effective_user);
     let mut found = None;
     if let Some((host, user)) = &target
         && !cli.dialog
