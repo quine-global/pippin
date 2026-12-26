@@ -61,6 +61,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.2.2" date="2026-12-26">
+      <description>
+        <p>Connects to standard VNC servers that only ask for a password: leave the user name empty, and add the port to the host if it isn't 5900.</p>
+      </description>
+    </release>
     <release version="0.2.1" date="2026-12-26">
       <description>
         <p>The user name is now optional on the command line when the Mac is the last one saved.</p>

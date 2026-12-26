@@ -1,6 +1,6 @@
 # Proposal: Standard VNC Connections
 
-**Status:** Implemented on the `add-vnc-classic` branch; not yet tried against a real server
+**Status:** Implemented in 0.2.2; not yet tried against a real server
 
 ## Summary
 
