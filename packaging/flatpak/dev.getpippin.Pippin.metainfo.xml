@@ -61,6 +61,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.2.1" date="2026-12-26">
+      <description>
+        <p>The user name is now optional on the command line when the Mac is the last one saved.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-14">
       <url type="details">https://github.com/jonesy827/pippin/releases/tag/v0.2.0</url>
     </release>

@@ -17,6 +17,9 @@ set -euo pipefail
 
 : "${MINIO_ACCESS_KEY:?}" "${MINIO_SECRET_KEY:?}" "${MINIO_ENDPOINT:?}" "${MINIO_BUCKET:?}"
 
+# Fail now rather than after the container and SDK are set up.
+bash packaging/check-versions.sh
+
 cache=/var/cache/quine-flatpak
 
 # The architecture to build: the job's FLATPAK_ARCH, or the host's own.
